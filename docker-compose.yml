@@ -1,0 +1,74 @@
+# CockroachDB v23.1 cluster (3 nodes) + HAProxy + FastAPI app.
+# Insecure mode on purpose: this is a course project, not production.
+x-roach: &roach
+  image: cockroachdb/cockroach:v23.1.30
+  restart: unless-stopped
+
+services:
+  roach1:
+    <<: *roach
+    hostname: roach1
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach1 --cache=.2 --max-sql-memory=.2
+    ports: ["8080:8080"]          # DB Console of node 1
+    volumes: ["roach1-data:/cockroach/cockroach-data"]
+
+  roach2:
+    <<: *roach
+    hostname: roach2
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach2 --cache=.2 --max-sql-memory=.2
+    ports: ["8081:8080"]
+    volumes: ["roach2-data:/cockroach/cockroach-data"]
+
+  roach3:
+    <<: *roach
+    hostname: roach3
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach3 --cache=.2 --max-sql-memory=.2
+    ports: ["8082:8080"]
+    volumes: ["roach3-data:/cockroach/cockroach-data"]
+
+  # Optional 4th node: docker compose --profile four up -d
+  roach4:
+    <<: *roach
+    profiles: ["four"]
+    hostname: roach4
+    command: start --insecure --join=roach1,roach2,roach3 --advertise-addr=roach4 --cache=.2 --max-sql-memory=.2
+    ports: ["8083:8080"]
+    volumes: ["roach4-data:/cockroach/cockroach-data"]
+
+  # One-shot job: cockroach init + schema + seed + split/scatter
+  init:
+    image: cockroachdb/cockroach:v23.1.30
+    depends_on: [roach1, roach2, roach3]
+    restart: "no"
+    volumes:
+      - ./db:/db:ro
+      - ./scripts/init-cluster.sh:/init-cluster.sh:ro
+    entrypoint: ["/bin/sh", "/init-cluster.sh"]
+
+  haproxy:
+    image: haproxy:2.9
+    restart: unless-stopped
+    depends_on: [roach1, roach2, roach3]
+    ports:
+      - "26257:26257"   # SQL load-balanced across all nodes
+      - "8404:8404"     # HAProxy stats page
+    volumes: ["./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro"]
+
+  app:
+    build: ./app
+    restart: unless-stopped
+    depends_on:
+      init: { condition: service_completed_successfully }
+      haproxy: { condition: service_started }
+    environment:
+      DATABASE_URL: postgresql://root@haproxy:26257/bank?sslmode=disable
+      POOL_MIN: "5"
+      POOL_MAX: "20"
+      MAX_RETRIES: "8"
+    ports: ["8000:8000"]
+
+volumes:
+  roach1-data:
+  roach2-data:
+  roach3-data:
+  roach4-data:
